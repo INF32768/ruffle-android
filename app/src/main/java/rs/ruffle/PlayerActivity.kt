@@ -171,6 +171,13 @@ class PlayerActivity : GameActivity() {
         parent.removeView(placeholder)
         parent.addView(mSurfaceView, index)
         mSurfaceView.setLayoutParams(pars)
+        // Overlay buttons must never take focus from the game surface. If one is
+        // focused, it consumes hardware keys such as space and the arrow keys.
+        val allButtons = gatherAllDescendantsOfType<Button>(layout, Button::class.java)
+        for (b in allButtons) {
+            b.isFocusable = false
+            b.isFocusableInTouchMode = false
+        }
         val keys = gatherAllDescendantsOfType<Button>(
             layout.getViewById(R.id.keyboard),
             Button::class.java
@@ -195,7 +202,14 @@ class PlayerActivity : GameActivity() {
         layout.findViewById<View>(R.id.button_cm)
             .setOnClickListener { requestContextMenu() }
         layout.requestLayout()
-        layout.requestFocus()
+        mSurfaceView.isFocusable = true
+        mSurfaceView.isFocusableInTouchMode = true
+        mSurfaceView.requestFocus()
+        // Mouse hover events are delivered through View.dispatchHoverEvent,
+        // which GameActivity does not wire to its generic motion listener.
+        mSurfaceView.setOnHoverListener { _, motionEvent ->
+            processMotionEvent(motionEvent)
+        }
         mSurfaceView.holder.addCallback(this)
         ViewCompat.setOnApplyWindowInsetsListener(mSurfaceView, this)
     }

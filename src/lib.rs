@@ -28,7 +28,7 @@ use std::{
 };
 use wgpu::rwh::{AndroidDisplayHandle, HasWindowHandle, RawDisplayHandle};
 
-use android_activity::input::{InputEvent, KeyAction, MotionAction};
+use android_activity::input::{Axis, Button, InputEvent, KeyAction, MotionAction};
 use android_activity::{AndroidApp, AndroidAppWaker, InputStatus, MainEvent, PollEvent};
 use backtrace::Backtrace;
 use jni::objects::JClass;
@@ -39,7 +39,7 @@ use url::Url;
 use ruffle_common::duration::FloatDuration;
 use ruffle_core::{
     backend::navigator::OwnedFuture,
-    events::{LogicalKey, MouseButton, PlayerEvent},
+    events::{LogicalKey, MouseButton, MouseWheelDelta, PlayerEvent},
     tag_utils::SwfMovieData,
     Player, PlayerBuilder, ViewportDimensions,
 };
@@ -129,6 +129,8 @@ impl<E: std::error::Error + 'static> FutureSpawner<E> for AndroidExecutor {
 
 #[tokio::main]
 async fn run(app: AndroidApp) {
+    // GameActivity only enables X/Y axes by default; mouse wheels need Vscroll.
+    app.enable_motion_axis(Axis::Vscroll);
     let mut last_frame_time = Instant::now();
     let mut next_frame_time = Some(Instant::now());
     let mut quit = false;
@@ -378,42 +380,110 @@ async fn run(app: AndroidApp) {
                             if let Ok(mut inputs) = app.input_events_iter() {
                                 while inputs.next(|input| match input {
                                     InputEvent::MotionEvent(event) => {
-                                        let window = native_window.as_ref().unwrap();
-                                        let pointer = event.pointer_index();
-                                        let pointer = event.pointer_at_index(pointer);
-                                        let coords: (i32, i32) = get_loc_in_window(&app);
-                                        let mut x = pointer.x() as f64 - coords.0 as f64;
-                                        let mut y = pointer.y() as f64 - coords.1 as f64;
-                                        let view_size = get_view_size(&app).unwrap();
-                                        x = x * window.width() as f64 / view_size.0 as f64;
-                                        y = y * window.height() as f64 / view_size.1 as f64;
-                                        let ruffle_event = match event.action() {
-                                            MotionAction::Down | MotionAction::PointerDown | MotionAction::ButtonPress => {
-                                                PlayerEvent::MouseDown {
-                                                    x,
-                                                    y,
-                                                    button: MouseButton::Left, // TODO
-                                                    index: None, // TODO
-                                                }
-                                            }
-                                            MotionAction::Up | MotionAction::PointerUp | MotionAction::ButtonRelease => {
-                                                PlayerEvent::MouseUp {
-                                                    x,
-                                                    y,
-                                                    button: MouseButton::Left, // TODO
-                                                }
-                                            }
-                                            MotionAction::Move => PlayerEvent::MouseMove { x, y },
-                                            _ => return InputStatus::Unhandled,
+                                        let Some(player) = playerbox.as_ref() else {
+                                            return InputStatus::Unhandled;
                                         };
+                                        let action = event.action();
 
-                                        if let Some(player) = playerbox.as_ref() {
+                                        // Hover exit / leave has no meaningful pointer coordinates.
+                                        if matches!(action, MotionAction::HoverExit | MotionAction::Outside) {
                                             player
                                                 .player
                                                 .lock()
                                                 .unwrap()
-                                                .handle_event(ruffle_event);
+                                                .handle_event(PlayerEvent::MouseLeave);
+                                            return InputStatus::Handled;
                                         }
+
+                                        let Some(window) = native_window.as_ref() else {
+                                            return InputStatus::Unhandled;
+                                        };
+                                        let Ok((view_width, view_height)) = get_view_size(&app) else {
+                                            return InputStatus::Unhandled;
+                                        };
+                                        if view_width <= 0 || view_height <= 0 {
+                                            return InputStatus::Unhandled;
+                                        }
+
+                                        let pointer_index = event.pointer_index();
+                                        if pointer_index >= event.pointer_count() {
+                                            // GameActivity clamps stored pointers to 8, but the action
+                                            // index may still refer to a later pointer. Never index
+                                            // past the stored pointer array.
+                                            return InputStatus::Unhandled;
+                                        }
+                                        let pointer = event.pointer_at_index(pointer_index);
+
+                                        // Pointer coordinates are already relative to the game view.
+                                        let x = pointer.x() as f64 * window.width() as f64
+                                            / view_width as f64;
+                                        let y = pointer.y() as f64 * window.height() as f64
+                                            / view_height as f64;
+
+                                        let ruffle_event = match action {
+                                            MotionAction::Down | MotionAction::PointerDown => {
+                                                PlayerEvent::MouseDown {
+                                                    x,
+                                                    y,
+                                                    button: MouseButton::Left,
+                                                    index: None,
+                                                }
+                                            }
+                                            MotionAction::Up | MotionAction::PointerUp => {
+                                                PlayerEvent::MouseUp {
+                                                    x,
+                                                    y,
+                                                    button: MouseButton::Left,
+                                                }
+                                            }
+                                            MotionAction::ButtonPress => {
+                                                let Some(button) =
+                                                    android_mouse_button(event.action_button())
+                                                else {
+                                                    return InputStatus::Unhandled;
+                                                };
+                                                PlayerEvent::MouseDown {
+                                                    x,
+                                                    y,
+                                                    button,
+                                                    index: None,
+                                                }
+                                            }
+                                            MotionAction::ButtonRelease => {
+                                                let Some(button) =
+                                                    android_mouse_button(event.action_button())
+                                                else {
+                                                    return InputStatus::Unhandled;
+                                                };
+                                                PlayerEvent::MouseUp { x, y, button }
+                                            }
+                                            MotionAction::Move
+                                            | MotionAction::HoverEnter
+                                            | MotionAction::HoverMove => {
+                                                PlayerEvent::MouseMove { x, y }
+                                            }
+                                            MotionAction::Scroll => {
+                                                let delta = pointer.axis_value(Axis::Vscroll);
+                                                if !delta.is_finite() || delta == 0.0 {
+                                                    return InputStatus::Unhandled;
+                                                }
+                                                PlayerEvent::MouseWheel {
+                                                    delta: MouseWheelDelta::Lines(delta as f64),
+                                                }
+                                            }
+                                            MotionAction::Cancel => PlayerEvent::MouseUp {
+                                                x,
+                                                y,
+                                                button: MouseButton::Left,
+                                            },
+                                            _ => return InputStatus::Unhandled,
+                                        };
+
+                                        player
+                                            .player
+                                            .lock()
+                                            .unwrap()
+                                            .handle_event(ruffle_event);
 
                                         InputStatus::Handled
                                     }
@@ -760,6 +830,15 @@ fn native_init(env: &mut Env, class: &JClass, crash_callback: &JObject) -> jni::
 
     JavaInterface::init(env, class);
     Ok(())
+}
+
+fn android_mouse_button(button: Button) -> Option<MouseButton> {
+    match button {
+        Button::Primary | Button::StylusPrimary => Some(MouseButton::Left),
+        Button::Secondary | Button::StylusSecondary => Some(MouseButton::Right),
+        Button::Tertiary => Some(MouseButton::Middle),
+        _ => None,
+    }
 }
 
 fn get_loc_in_window(app: &AndroidApp) -> (i32, i32) {
