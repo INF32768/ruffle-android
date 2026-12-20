@@ -8,6 +8,10 @@ name: Make a Release
 on:
   workflow_dispatch:
 
+permissions:
+  actions: read
+  contents: write
+
 jobs:
   make-release:
     name: Make a Release
@@ -19,6 +23,7 @@ jobs:
       - name: Download artifacts
         uses: dawidd6/action-download-artifact@v28
         with:
+          repo: ${{ github.repository }}
           workflow: build.yml
           branch: main
           workflow_conclusion: success
@@ -36,9 +41,9 @@ jobs:
           release_name="${{ steps.get_version_name.outputs.version_name }}"
           gh release create "$tag_name" --title "$release_name" --generate-notes --prerelease
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
 
       - name: Upload APKs
         run: gh release upload "${{ steps.get_version_name.outputs.version_name }}" *.apk
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}

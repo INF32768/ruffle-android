@@ -3,11 +3,13 @@ name: Bump version number
 on:
   workflow_dispatch:
 
+permissions:
+  contents: write
+  pull-requests: write
+
 jobs:
   bump_version:
     runs-on: ubuntu-latest
-
-    if: github.repository == 'ruffle-rs/ruffle-android'
 
     strategy:
       max-parallel: 1
@@ -30,31 +32,26 @@ jobs:
 
       - name: Commit
         run: |
-          git config user.name "RuffleBuild"
-          git config user.email "ruffle@ruffle.rs"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git checkout -b bump-version
           git add -A
           git commit -m 'Bump version number'
 
       - name: Push
-        uses: ad-m/github-push-action@master
-        with:
-          branch: bump-version
-          github_token: ${{ secrets.RUFFLE_BUILD_TOKEN }}
-          force: true
+        run: git push --force origin bump-version
 
       - name: Create a PR
         run: |
           prs=$(gh pr list --base main --head bump-version --limit 1 --json id | jq length)
           if [ "$prs" = 1 ]; then echo "PR already exists"; exit 0; fi
 
-          pr_url=$(gh pr create \
+          if ! gh pr create \
             --title 'Bump version number' \
             --body '⬆️' \
             --head bump-version \
-            --base main)
-
+            --base main; then
+            echo "::warning::Could not create the pull request automatically. Enable 'Allow GitHub Actions to create and approve pull requests' in the repository Actions settings, or open the bump-version branch as a PR manually."
+          fi
         env:
-          # Use a custom token rather than the automatic GITHUB_TOKEN, as the automatic one doesn't allow created PRs to trigger workflows
-          # By using our own token (and thus own user), workflows will run, and the PR will be able to be merged.
-          GITHUB_TOKEN: ${{ secrets.RUFFLE_BUILD_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
