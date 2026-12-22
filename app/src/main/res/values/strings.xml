@@ -12,5 +12,6 @@
     <string name="speed_value_label">Speed</string>
     <string name="speed_value_hint">0-100</string>
     <string name="speed_range_hint">0 pauses, 1 is normal speed. Values above 10 are best effort.</string>
+    <string name="speed_step">Step 1 tick</string>
     <string name="speed_close">Close</string>
 </resources>

@@ -20,7 +20,6 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.PopupMenu
 import android.widget.SeekBar
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.SwitchCompat
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.view.ViewCompat
@@ -79,7 +78,9 @@ class PlayerActivity : GameActivity() {
     private var loc = IntArray(2)
     private var speedEnabled = false
     private var speedValue = SpeedControl.DEFAULT_SPEED
-    private var speedDialog: AlertDialog? = null
+    private var speedPanel: View? = null
+    private var speedPanelX: Float? = null
+    private var speedPanelY: Float? = null
     private var speedUiUpdating = false
 
     @Suppress("unused")
@@ -105,6 +106,7 @@ class PlayerActivity : GameActivity() {
         get() = mSurfaceView.height
 
     private external fun setSpeed(speed: Float)
+    private external fun stepTick()
     private external fun keydown(keyTag: String)
     private external fun keyup(keyTag: String)
     private external fun requestContextMenu()
@@ -142,7 +144,7 @@ class PlayerActivity : GameActivity() {
             popup.setOnMenuItemClickListener { item: MenuItem ->
                 when (item.itemId) {
                     exitItemId -> finish()
-                    speedItemId -> showSpeedDialog()
+                    speedItemId -> showSpeedPanel()
                     else -> runContextMenuCallback(item.itemId)
                 }
                 true
@@ -157,14 +159,33 @@ class PlayerActivity : GameActivity() {
         setSpeed(speed.toFloat())
     }
 
-    private fun showSpeedDialog() {
-        if (speedDialog != null) {
+    private fun showSpeedPanel() {
+        speedPanel?.let {
+            it.visibility = View.VISIBLE
+            it.bringToFront()
+            it.post { clampSpeedPanel() }
             return
         }
-        val dialogView = layoutInflater.inflate(R.layout.dialog_speed, null)
-        val speedSwitch = dialogView.findViewById<SwitchCompat>(R.id.speed_switch)
-        val speedSlider = dialogView.findViewById<SeekBar>(R.id.speed_slider)
-        val speedInput = dialogView.findViewById<EditText>(R.id.speed_input)
+        val root = findViewById<ConstraintLayout>(R.id.topLevel)
+        val panel = layoutInflater.inflate(R.layout.dialog_speed, root, false)
+        val speedSwitch = panel.findViewById<SwitchCompat>(R.id.speed_switch)
+        val speedSlider = panel.findViewById<SeekBar>(R.id.speed_slider)
+        val speedInput = panel.findViewById<EditText>(R.id.speed_input)
+        val speedStep = panel.findViewById<View>(R.id.speed_step)
+        val speedClose = panel.findViewById<View>(R.id.speed_close)
+        val titleBar = panel.findViewById<View>(R.id.speed_title_bar)
+        val title = panel.findViewById<View>(R.id.speed_title)
+
+        // Only the numeric input may take focus. The other controls must not
+        // steal hardware keyboard input from the game while the panel is open.
+        speedSwitch.isFocusable = false
+        speedSwitch.isFocusableInTouchMode = false
+        speedSlider.isFocusable = false
+        speedSlider.isFocusableInTouchMode = false
+        speedStep.isFocusable = false
+        speedStep.isFocusableInTouchMode = false
+        speedClose.isFocusable = false
+        speedClose.isFocusableInTouchMode = false
 
         speedSlider.max = SpeedControl.SLIDER_MAX_PROGRESS
         speedSwitch.isChecked = speedEnabled
@@ -229,10 +250,23 @@ class PlayerActivity : GameActivity() {
             applySpeed()
         }
 
+        fun closePanel() {
+            commitInput()
+            val parent = panel.parent as? ViewGroup
+            parent?.removeView(panel)
+            if (speedPanel === panel) {
+                speedPanel = null
+            }
+            if (!isFinishing && !isDestroyed) {
+                mSurfaceView.requestFocus()
+            }
+        }
+
         speedInput.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_DONE) {
                 commitInput()
                 speedInput.clearFocus()
+                mSurfaceView.requestFocus()
                 true
             } else {
                 false
@@ -241,30 +275,84 @@ class PlayerActivity : GameActivity() {
         speedInput.setOnFocusChangeListener { _, hasFocus ->
             if (!hasFocus) {
                 commitInput()
+                if (!isFinishing && !isDestroyed) {
+                    mSurfaceView.requestFocus()
+                }
             }
         }
 
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(R.string.speed_dialog_title)
-            .setView(dialogView)
-            .setPositiveButton(R.string.speed_close, null)
-            .create()
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
-                dialog.dismiss()
-            }
-            dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN)
+        speedStep.setOnClickListener { stepTick() }
+        speedClose.setOnClickListener { closePanel() }
+        val dragListener = createSpeedPanelDragListener(panel)
+        titleBar.setOnTouchListener(dragListener)
+        title.setOnTouchListener(dragListener)
+
+        if (speedPanelX == null) {
+            speedPanelX = dp(16f)
         }
-        dialog.setOnDismissListener {
-            if (!isFinishing && !isDestroyed) {
-                commitInput()
-                mSurfaceView.requestFocus()
-            }
-            speedDialog = null
+        if (speedPanelY == null) {
+            speedPanelY = dp(72f)
         }
-        speedDialog = dialog
-        dialog.show()
+        panel.translationX = speedPanelX!!
+        panel.translationY = speedPanelY!!
+
+        val params = panel.layoutParams as ConstraintLayout.LayoutParams
+        params.startToStart = ConstraintLayout.LayoutParams.PARENT_ID
+        params.topToTop = ConstraintLayout.LayoutParams.PARENT_ID
+        root.addView(panel, params)
+        speedPanel = panel
+        panel.post { clampSpeedPanel() }
+        mSurfaceView.requestFocus()
     }
+
+    private fun createSpeedPanelDragListener(panel: View): View.OnTouchListener {
+        return object : View.OnTouchListener {
+            private var startRawX = 0f
+            private var startRawY = 0f
+            private var startX = 0f
+            private var startY = 0f
+
+            override fun onTouch(v: View, event: MotionEvent): Boolean {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        startRawX = event.rawX
+                        startRawY = event.rawY
+                        startX = panel.translationX
+                        startY = panel.translationY
+                        return true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        val parent = panel.parent as? View ?: return true
+                        val maxX = (parent.width - panel.width).coerceAtLeast(0).toFloat()
+                        val maxY = (parent.height - panel.height).coerceAtLeast(0).toFloat()
+                        speedPanelX = (startX + event.rawX - startRawX).coerceIn(0f, maxX)
+                        speedPanelY = (startY + event.rawY - startRawY).coerceIn(0f, maxY)
+                        panel.translationX = speedPanelX!!
+                        panel.translationY = speedPanelY!!
+                        return true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> return true
+                }
+                return false
+            }
+        }
+    }
+
+    private fun clampSpeedPanel() {
+        val panel = speedPanel ?: return
+        val parent = panel.parent as? View ?: return
+        if (parent.width <= 0 || parent.height <= 0 || panel.width <= 0 || panel.height <= 0) {
+            return
+        }
+        val maxX = (parent.width - panel.width).coerceAtLeast(0).toFloat()
+        val maxY = (parent.height - panel.height).coerceAtLeast(0).toFloat()
+        speedPanelX = (speedPanelX ?: 0f).coerceIn(0f, maxX)
+        speedPanelY = (speedPanelY ?: 0f).coerceIn(0f, maxY)
+        panel.translationX = speedPanelX!!
+        panel.translationY = speedPanelY!!
+    }
+
+    private fun dp(value: Float): Float = value * resources.displayMetrics.density
 
     @Suppress("unused")
     // Used by Rust
@@ -329,6 +417,7 @@ class PlayerActivity : GameActivity() {
         layout.findViewById<View>(R.id.button_cm)
             .setOnClickListener { requestContextMenu() }
         layout.requestLayout()
+        layout.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> clampSpeedPanel() }
         mSurfaceView.isFocusable = true
         mSurfaceView.isFocusableInTouchMode = true
         mSurfaceView.requestFocus()
@@ -346,6 +435,7 @@ class PlayerActivity : GameActivity() {
         val keyboard = findViewById<View>(R.id.keyboard)
         val isLandscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE
         keyboard.visibility = if (isLandscape) View.GONE else View.VISIBLE
+        speedPanel?.post { clampSpeedPanel() }
     }
 
     private fun hideSystemUI() {

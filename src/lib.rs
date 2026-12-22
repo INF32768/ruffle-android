@@ -609,6 +609,31 @@ async fn run(app: AndroidApp) {
                     speed_changed = true;
                     log::info!("Game speed set to {speed}x");
                 }
+                RuffleEvent::StepTick => {
+                    if let Some(player) = playerbox.as_ref() {
+                        if let Ok(mut player) = player.player.lock() {
+                            let frame_rate = player.frame_rate();
+                            let frame_millis = if frame_rate.is_finite() && frame_rate > 0.0 {
+                                1000.0 / frame_rate
+                            } else {
+                                1000.0 / 12.0
+                            };
+                            let was_playing = player.is_playing();
+                            // Use core stepping so one event executes exactly one frame,
+                            // even if the frame accumulator already holds partial time.
+                            player.suspend_after_next_frame();
+                            player.tick(FloatDuration::from_millis(frame_millis.max(1.0)));
+                            if was_playing {
+                                player.set_is_playing(true);
+                            }
+                            needs_redraw |= player.needs_render();
+                            let audio =
+                                <dyn Any>::downcast_mut::<AAudioAudioBackend>(player.audio_mut())
+                                    .unwrap();
+                            audio.recreate_stream_if_needed();
+                        }
+                    }
+                }
             }
         }
 
@@ -743,6 +768,22 @@ pub unsafe extern "C" fn Java_rs_ruffle_PlayerActivity_setSpeed<'local>(
             let event_loop: MutexGuard<EventSender> =
                 unsafe { env.get_rust_field(&this, jni_str!("eventLoopHandle")) }?;
             let _ = event_loop.send(RuffleEvent::SetSpeed(clamp_speed(speed as f64)));
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+#[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn Java_rs_ruffle_PlayerActivity_stepTick<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    this: JObject<'local>,
+) {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<()> {
+            let event_loop: MutexGuard<EventSender> =
+                unsafe { env.get_rust_field(&this, jni_str!("eventLoopHandle")) }?;
+            let _ = event_loop.send(RuffleEvent::StepTick);
             Ok(())
         })
         .resolve::<ThrowRuntimeExAndDefault>()

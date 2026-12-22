@@ -17,4 +17,6 @@ pub enum RuffleEvent {
     RequestContextMenu,
     /// Change how fast the game's tick clock advances.
     SetSpeed(f64),
+    /// Advance the game by exactly one tick.
+    StepTick,
 }
