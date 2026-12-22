@@ -11,7 +11,7 @@ use jni::{
     errors::ThrowRuntimeExAndDefault,
     jni_sig, jni_str,
     objects::{JObject, JString},
-    sys::{self, jint, jobject},
+    sys::{self, jfloat, jint, jobject},
     Env, EnvUnowned, JavaVM,
 };
 use keycodes::{android_key_event_to_ruffle_key_descriptor, key_tag_to_key_descriptor};
@@ -134,6 +134,7 @@ async fn run(app: AndroidApp) {
     let mut last_frame_time = Instant::now();
     let mut next_frame_time = Some(Instant::now());
     let mut quit = false;
+    let mut speed: f64 = 1.0;
     let (sender, receiver) = mpsc::channel::<RuffleEvent>();
     let mut native_window: Option<ndk::native_window::NativeWindow> = None;
     let mut playerbox: Option<ActivePlayer> = None;
@@ -541,84 +542,107 @@ async fn run(app: AndroidApp) {
             },
         );
 
-        match receiver.try_recv() {
-            Err(_) => {}
-            Ok(RuffleEvent::TaskPoll(task)) => {
-                // Only run the task if it matches our current player;
-                // otherwise it is stale, and should be cancelled (which
-                // happens implicitly on drop).
-                if let Some(player) = playerbox.as_ref() {
-                    if *task.0.metadata() == player.id {
-                        task.0.run();
+        let mut speed_changed = false;
+        while let Ok(event) = receiver.try_recv() {
+            match event {
+                RuffleEvent::TaskPoll(task) => {
+                    // Only run the task if it matches our current player;
+                    // otherwise it is stale, and should be cancelled (which
+                    // happens implicitly on drop).
+                    if let Some(player) = playerbox.as_ref() {
+                        if *task.0.metadata() == player.id {
+                            task.0.run();
+                        }
                     }
                 }
-            }
-            Ok(RuffleEvent::VirtualKeyEvent {
-                down,
-                key_descriptor,
-            }) => {
-                if let Some(player) = playerbox.as_ref() {
-                    let event = if down {
-                        PlayerEvent::KeyDown {
-                            key: key_descriptor,
-                        }
-                    } else {
-                        PlayerEvent::KeyUp {
-                            key: key_descriptor,
-                        }
-                    };
-                    player.player.lock().unwrap().handle_event(event);
+                RuffleEvent::VirtualKeyEvent {
+                    down,
+                    key_descriptor,
+                } => {
+                    if let Some(player) = playerbox.as_ref() {
+                        let event = if down {
+                            PlayerEvent::KeyDown {
+                                key: key_descriptor,
+                            }
+                        } else {
+                            PlayerEvent::KeyUp {
+                                key: key_descriptor,
+                            }
+                        };
+                        player.player.lock().unwrap().handle_event(event);
 
-                    if down {
-                        // TODO: Add shift/capslock and pass in uppercase characters accordingly
-                        if let LogicalKey::Character(c) = key_descriptor.logical_key {
-                            let event = PlayerEvent::TextInput { codepoint: c };
-                            player.player.lock().unwrap().handle_event(event);
+                        if down {
+                            // TODO: Add shift/capslock and pass in uppercase characters accordingly
+                            if let LogicalKey::Character(c) = key_descriptor.logical_key {
+                                let event = PlayerEvent::TextInput { codepoint: c };
+                                player.player.lock().unwrap().handle_event(event);
+                            }
                         }
                     }
                 }
-            }
-            Ok(RuffleEvent::RunContextMenuCallback(index)) => {
-                if let Some(player) = playerbox.as_ref() {
-                    player
-                        .player
-                        .lock()
-                        .unwrap()
-                        .run_context_menu_callback(index);
+                RuffleEvent::RunContextMenuCallback(index) => {
+                    if let Some(player) = playerbox.as_ref() {
+                        player
+                            .player
+                            .lock()
+                            .unwrap()
+                            .run_context_menu_callback(index);
+                    }
                 }
-            }
-            Ok(RuffleEvent::ClearContextMenu) => {
-                if let Some(player) = playerbox.as_ref() {
-                    player.player.lock().unwrap().clear_custom_menu_items();
+                RuffleEvent::ClearContextMenu => {
+                    if let Some(player) = playerbox.as_ref() {
+                        player.player.lock().unwrap().clear_custom_menu_items();
+                    }
                 }
-            }
-            Ok(RuffleEvent::RequestContextMenu) => {
-                if let Some(player) = playerbox.as_ref() {
-                    log::warn!("preparing context menu!");
-                    let items = player.player.lock().unwrap().prepare_context_menu();
-                    with_activity(&app, |env, activity| {
-                        JavaInterface::show_context_menu(env, activity, &items)
-                    })
-                    .unwrap();
+                RuffleEvent::RequestContextMenu => {
+                    if let Some(player) = playerbox.as_ref() {
+                        log::warn!("preparing context menu!");
+                        let items = player.player.lock().unwrap().prepare_context_menu();
+                        with_activity(&app, |env, activity| {
+                            JavaInterface::show_context_menu(env, activity, &items)
+                        })
+                        .unwrap();
+                    }
+                }
+                RuffleEvent::SetSpeed(new_speed) => {
+                    speed = clamp_speed(new_speed);
+                    speed_changed = true;
+                    log::info!("Game speed set to {speed}x");
                 }
             }
         }
 
         let new_time = Instant::now();
-        let dt = new_time.duration_since(last_frame_time).as_micros();
-        if dt > 0 {
+        if speed_changed {
+            // Start a fresh time interval with the new speed. This avoids
+            // charging time spent paused (or at the old speed) to the new speed.
             last_frame_time = new_time;
-            if let Some(player) = playerbox.as_ref() {
-                if let Ok(mut player) = player.player.lock() {
-                    player.tick(FloatDuration::from_millis(dt as f64 / 1000.0));
-                    next_frame_time = Some(new_time + player.time_til_next_frame());
-                    needs_redraw = player.needs_render();
-                    let audio =
-                        <dyn Any>::downcast_mut::<AAudioAudioBackend>(player.audio_mut()).unwrap();
-                    audio.recreate_stream_if_needed();
+            next_frame_time = Some(new_time);
+        } else {
+            let dt = new_time.duration_since(last_frame_time).as_micros();
+            if dt > 0 {
+                last_frame_time = new_time;
+                if let Some(player) = playerbox.as_ref() {
+                    if let Ok(mut player) = player.player.lock() {
+                        if speed > 0.0 {
+                            player.tick(FloatDuration::from_millis(dt as f64 / 1000.0 * speed));
+                            let wait = (player.time_til_next_frame().as_secs_f64() / speed)
+                                .clamp(0.0, 1.0);
+                            next_frame_time = Some(new_time + Duration::from_secs_f64(wait));
+                            needs_redraw = player.needs_render();
+                            let audio =
+                                <dyn Any>::downcast_mut::<AAudioAudioBackend>(player.audio_mut())
+                                    .unwrap();
+                            audio.recreate_stream_if_needed();
+                        } else {
+                            // Paused: keep polling for input/speed changes without
+                            // advancing the movie clock.
+                            next_frame_time = Some(new_time + Duration::from_millis(100));
+                        }
+                    }
+                } else {
+                    next_frame_time = None;
                 }
-            } else {
-                next_frame_time = None;
             }
         }
 
@@ -651,7 +675,7 @@ pub unsafe extern "C" fn Java_rs_ruffle_PlayerActivity_keydown<'local>(
         .with_env(|env| -> jni::errors::Result<()> {
             let tag = key_tag.try_to_string(env)?;
 
-            let event_loop: MutexGuard<Sender<RuffleEvent>> =
+            let event_loop: MutexGuard<EventSender> =
                 unsafe { env.get_rust_field(&this, jni_str!("eventLoopHandle")) }?;
             if let Some(desc) = key_tag_to_key_descriptor(&tag) {
                 let _ = event_loop.send(RuffleEvent::VirtualKeyEvent {
@@ -675,7 +699,7 @@ pub unsafe extern "C" fn Java_rs_ruffle_PlayerActivity_keyup<'local>(
         .with_env(|env| -> jni::errors::Result<()> {
             let tag = key_tag.try_to_string(env)?;
 
-            let event_loop: MutexGuard<Sender<RuffleEvent>> =
+            let event_loop: MutexGuard<EventSender> =
                 unsafe { env.get_rust_field(&this, jni_str!("eventLoopHandle")) }?;
             if let Some(desc) = key_tag_to_key_descriptor(&tag) {
                 let _ = event_loop.send(RuffleEvent::VirtualKeyEvent {
@@ -709,13 +733,30 @@ pub fn with_activity<T>(
 
 #[no_mangle]
 #[allow(clippy::missing_safety_doc)]
+pub unsafe extern "C" fn Java_rs_ruffle_PlayerActivity_setSpeed<'local>(
+    mut unowned_env: EnvUnowned<'local>,
+    this: JObject<'local>,
+    speed: jfloat,
+) {
+    unowned_env
+        .with_env(|env| -> jni::errors::Result<()> {
+            let event_loop: MutexGuard<EventSender> =
+                unsafe { env.get_rust_field(&this, jni_str!("eventLoopHandle")) }?;
+            let _ = event_loop.send(RuffleEvent::SetSpeed(clamp_speed(speed as f64)));
+            Ok(())
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[no_mangle]
+#[allow(clippy::missing_safety_doc)]
 pub unsafe extern "C" fn Java_rs_ruffle_PlayerActivity_requestContextMenu<'local>(
     mut unowned_env: EnvUnowned<'local>,
     this: JObject<'local>,
 ) {
     unowned_env
         .with_env(|env| -> jni::errors::Result<()> {
-            let event_loop: MutexGuard<Sender<RuffleEvent>> =
+            let event_loop: MutexGuard<EventSender> =
                 unsafe { env.get_rust_field(&this, jni_str!("eventLoopHandle")) }?;
             let _ = event_loop.send(RuffleEvent::RequestContextMenu);
             Ok(())
@@ -732,7 +773,7 @@ pub unsafe extern "C" fn Java_rs_ruffle_PlayerActivity_runContextMenuCallback<'l
 ) {
     unowned_env
         .with_env(|env| -> jni::errors::Result<()> {
-            let event_loop: MutexGuard<Sender<RuffleEvent>> =
+            let event_loop: MutexGuard<EventSender> =
                 unsafe { env.get_rust_field(&this, jni_str!("eventLoopHandle")) }?;
             let _ = event_loop.send(RuffleEvent::RunContextMenuCallback(index as usize));
             Ok(())
@@ -748,7 +789,7 @@ pub unsafe extern "C" fn Java_rs_ruffle_PlayerActivity_clearContextMenu<'local>(
 ) {
     unowned_env
         .with_env(|env| -> jni::errors::Result<()> {
-            let event_loop: MutexGuard<Sender<RuffleEvent>> =
+            let event_loop: MutexGuard<EventSender> =
                 unsafe { env.get_rust_field(&this, jni_str!("eventLoopHandle")) }?;
             let _ = event_loop.send(RuffleEvent::ClearContextMenu);
             Ok(())
@@ -830,6 +871,14 @@ fn native_init(env: &mut Env, class: &JClass, crash_callback: &JObject) -> jni::
 
     JavaInterface::init(env, class);
     Ok(())
+}
+
+fn clamp_speed(speed: f64) -> f64 {
+    if speed.is_finite() {
+        speed.clamp(0.0, 100.0)
+    } else {
+        1.0
+    }
 }
 
 fn android_mouse_button(button: Button) -> Option<MouseButton> {

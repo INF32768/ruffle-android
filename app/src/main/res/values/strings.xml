@@ -6,4 +6,11 @@
     <string name="select_a_swf">Select a SWF</string>
     <string name="url">URL</string>
     <string name="work_in_progress_warning">This app is a work in progress. Some functionality may not be implemented yet!</string>
+    <string name="speed_menu_title">Speed</string>
+    <string name="speed_dialog_title">Flash Speed</string>
+    <string name="speed_enable">Enable speed control</string>
+    <string name="speed_value_label">Speed</string>
+    <string name="speed_value_hint">0-100</string>
+    <string name="speed_range_hint">0 pauses, 1 is normal speed. Values above 10 are best effort.</string>
+    <string name="speed_close">Close</string>
 </resources>

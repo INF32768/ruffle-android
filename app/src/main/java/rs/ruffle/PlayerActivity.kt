@@ -15,13 +15,19 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
+import android.widget.EditText
 import android.widget.PopupMenu
+import android.widget.SeekBar
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.widget.SwitchCompat
 import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.widget.doAfterTextChanged
 import com.google.androidgamesdk.GameActivity
 import java.io.DataInputStream
 import java.io.File
@@ -71,6 +77,10 @@ class PlayerActivity : GameActivity() {
     }
 
     private var loc = IntArray(2)
+    private var speedEnabled = false
+    private var speedValue = SpeedControl.DEFAULT_SPEED
+    private var speedDialog: AlertDialog? = null
+    private var speedUiUpdating = false
 
     @Suppress("unused")
     // Handle of an EventLoopProxy over in rust-land
@@ -94,6 +104,7 @@ class PlayerActivity : GameActivity() {
     private val surfaceHeight: Int
         get() = mSurfaceView.height
 
+    private external fun setSpeed(speed: Float)
     private external fun keydown(keyTag: String)
     private external fun keyup(keyTag: String)
     private external fun requestContextMenu()
@@ -125,18 +136,134 @@ class PlayerActivity : GameActivity() {
                 }
             }
             val exitItemId: Int = items.size
+            val speedItemId: Int = items.size + 1
+            menu.add(group, speedItemId, Menu.NONE, R.string.speed_menu_title)
             menu.add(group, exitItemId, Menu.NONE, "Exit")
             popup.setOnMenuItemClickListener { item: MenuItem ->
-                if (item.itemId == exitItemId) {
-                    finish()
-                } else {
-                    runContextMenuCallback(item.itemId)
+                when (item.itemId) {
+                    exitItemId -> finish()
+                    speedItemId -> showSpeedDialog()
+                    else -> runContextMenuCallback(item.itemId)
                 }
                 true
             }
             popup.setOnDismissListener { clearContextMenu() }
             popup.show()
         }
+    }
+
+    private fun applySpeed() {
+        val speed = SpeedControl.effectiveSpeed(speedEnabled, speedValue)
+        setSpeed(speed.toFloat())
+    }
+
+    private fun showSpeedDialog() {
+        if (speedDialog != null) {
+            return
+        }
+        val dialogView = layoutInflater.inflate(R.layout.dialog_speed, null)
+        val speedSwitch = dialogView.findViewById<SwitchCompat>(R.id.speed_switch)
+        val speedSlider = dialogView.findViewById<SeekBar>(R.id.speed_slider)
+        val speedInput = dialogView.findViewById<EditText>(R.id.speed_input)
+
+        speedSlider.max = SpeedControl.SLIDER_MAX_PROGRESS
+        speedSwitch.isChecked = speedEnabled
+        speedSlider.progress = SpeedControl.speedToProgress(speedValue)
+        speedInput.setText(SpeedControl.formatSpeed(speedValue))
+        speedSlider.isEnabled = speedEnabled
+        speedInput.isEnabled = speedEnabled
+
+        speedSwitch.setOnCheckedChangeListener { _, isChecked ->
+            if (speedUiUpdating) {
+                return@setOnCheckedChangeListener
+            }
+            speedEnabled = isChecked
+            speedSlider.isEnabled = isChecked
+            speedInput.isEnabled = isChecked
+            applySpeed()
+        }
+
+        speedSlider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (!fromUser || speedUiUpdating) {
+                    return
+                }
+                val value = SpeedControl.progressToSpeed(progress)
+                speedValue = value
+                speedUiUpdating = true
+                speedInput.setText(SpeedControl.formatSpeed(value))
+                speedUiUpdating = false
+                applySpeed()
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        })
+
+        speedInput.doAfterTextChanged { text ->
+            if (speedUiUpdating) {
+                return@doAfterTextChanged
+            }
+            val value = SpeedControl.parseSpeedInput(text?.toString() ?: return@doAfterTextChanged)
+                ?: return@doAfterTextChanged
+            speedValue = value
+            val progress = SpeedControl.speedToProgress(value)
+            if (speedSlider.progress != progress) {
+                speedUiUpdating = true
+                speedSlider.progress = progress
+                speedUiUpdating = false
+            }
+            applySpeed()
+        }
+
+        fun commitInput() {
+            val value = SpeedControl.parseSpeedInput(speedInput.text?.toString() ?: "") ?: speedValue
+            speedValue = value
+            speedUiUpdating = true
+            speedInput.setText(SpeedControl.formatSpeed(value))
+            val progress = SpeedControl.speedToProgress(value)
+            if (speedSlider.progress != progress) {
+                speedSlider.progress = progress
+            }
+            speedUiUpdating = false
+            applySpeed()
+        }
+
+        speedInput.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                commitInput()
+                speedInput.clearFocus()
+                true
+            } else {
+                false
+            }
+        }
+        speedInput.setOnFocusChangeListener { _, hasFocus ->
+            if (!hasFocus) {
+                commitInput()
+            }
+        }
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.speed_dialog_title)
+            .setView(dialogView)
+            .setPositiveButton(R.string.speed_close, null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+                dialog.dismiss()
+            }
+            dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN)
+        }
+        dialog.setOnDismissListener {
+            if (!isFinishing && !isDestroyed) {
+                commitInput()
+                mSurfaceView.requestFocus()
+            }
+            speedDialog = null
+        }
+        speedDialog = dialog
+        dialog.show()
     }
 
     @Suppress("unused")

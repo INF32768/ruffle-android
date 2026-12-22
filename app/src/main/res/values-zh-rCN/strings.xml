@@ -6,4 +6,11 @@
     <string name="select_a_swf">选择本地swf文件</string>
     <string name="url">请输入网页链接</string>
     <string name="work_in_progress_warning">这款应用还在开发中，一些功能可能尚未实现！</string>
+    <string name="speed_menu_title">变速器</string>
+    <string name="speed_dialog_title">Flash 变速器</string>
+    <string name="speed_enable">启用变速</string>
+    <string name="speed_value_label">倍速</string>
+    <string name="speed_value_hint">0~100</string>
+    <string name="speed_range_hint">0 为暂停，1 为正常速度；超过 10 倍时实际效果受性能限制。</string>
+    <string name="speed_close">关闭</string>
 </resources>
