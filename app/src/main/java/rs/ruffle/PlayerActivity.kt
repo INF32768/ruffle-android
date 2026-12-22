@@ -81,6 +81,7 @@ class PlayerActivity : GameActivity() {
     private var speedPanel: View? = null
     private var speedPanelX: Float? = null
     private var speedPanelY: Float? = null
+    private var speedPanelHost: ConstraintLayout? = null
     private var speedUiUpdating = false
 
     @Suppress("unused")
@@ -166,7 +167,7 @@ class PlayerActivity : GameActivity() {
             it.post { clampSpeedPanel() }
             return
         }
-        val root = findViewById<ConstraintLayout>(R.id.topLevel)
+        val root = speedPanelHost ?: return
         val panel = layoutInflater.inflate(R.layout.dialog_speed, root, false)
         val speedSwitch = panel.findViewById<SwitchCompat>(R.id.speed_switch)
         val speedSlider = panel.findViewById<SeekBar>(R.id.speed_slider)
@@ -371,6 +372,7 @@ class PlayerActivity : GameActivity() {
 
         @SuppressLint("InflateParams")
         val layout = inflater.inflate(R.layout.keyboard, null) as ConstraintLayout
+        speedPanelHost = layout
 
         contentViewId = View.generateViewId()
         layout.id = contentViewId
